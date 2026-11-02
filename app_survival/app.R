@@ -557,10 +557,11 @@ server <- function(input, output, session) {
 
   settings <- reactive({
     w <- if (is.null(input$window) || is.na(input$window)) Inf else input$window
-    list(time = input$time, event = input$event, group = input$group, ref = input$ref,
-         split = input$split, within = input$within %||% "", stratum = input$stratum, box = input$box,
-         model = if (input$model == "coxme" && has_coxme) "coxme" else "coxph",
-         window = w, unit = input$unit, xlab = input$xlab,
+    # selects are NULL until the browser has sent their first value: read them as "" (none) until then
+    list(time = input$time %||% "", event = input$event %||% "", group = input$group %||% "", ref = input$ref %||% "",
+         split = input$split %||% "", within = input$within %||% "", stratum = input$stratum %||% "", box = input$box %||% "",
+         model = if (identical(input$model, "coxme") && has_coxme) "coxme" else "coxph",
+         window = w, unit = input$unit %||% "days", xlab = input$xlab %||% "",
          filter_col = input$filter_col %||% "", filter_vals = input$filter_vals %||% character(0))
   })
 
@@ -617,7 +618,7 @@ server <- function(input, output, session) {
     if (is.null(p2)) p1 else if (stacked()) p1 / p2 else p1 + p2 + plot_layout(widths = c(2, 1))
   })
   # with panels or a second factor, the curves and the hazard ratios are stacked rather than side by side
-  stacked <- reactive(nzchar(settings()$within) || nzchar(settings()$split))
+  stacked <- reactive(isTRUE(nzchar(settings()$within) || nzchar(settings()$split)))
   fig_h <- reactive(if (stacked()) 8 else 4.5)
   output$plots <- renderPlot(both_plots(), res = 96, height = function() if (stacked()) 800 else 430)
 
