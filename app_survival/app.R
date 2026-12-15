@@ -210,23 +210,25 @@ plot_hr <- function(res, s) {
   }))
   if (is.null(rows) || !nrow(rows)) return(NULL)
   lv <- unique(unlist(lapply(res, function(r) levels(r$data$.group))))
+  if (nzchar(s$ref)) lv <- c(s$ref, setdiff(lv, s$ref))        # the reference first on the axis
   rows$Group <- factor(rows$Group, levels = lv)
   isref <- rows$Group == s$ref
   rows$label[isref] <- paste0(rows$label[isref], "\nreference")   # nothing is estimated for the reference
+  rows$lower[isref] <- NA; rows$upper[isref] <- NA                # so the reference carries no interval
   cols <- group_colours(lv)
   lo <- min(rows$lower, 0, na.rm = TRUE); hi <- max(rows$upper, 0, na.rm = TRUE)
   ylab_y <- lo - 0.15 * (hi - lo + 0.1)
   win <- if (is.finite(s$window)) paste0(", up to ", s$window, " ", s$unit) else ""
   p <- ggplot(rows, aes(Group, beta)) +
     geom_hline(yintercept = 0, colour = grey(0.5), linetype = 2) +
-    geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.3, linewidth = 0.5,
-                  data = function(d) d[d$Group != s$ref, , drop = FALSE]) +
+    geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.3, linewidth = 0.5, na.rm = TRUE) +
     geom_point(aes(colour = Group), size = 2.5, show.legend = FALSE) +
     geom_text(aes(y = ylab_y, label = label), size = 3, vjust = 1, lineheight = 0.9) +
     scale_colour_manual(values = cols) +
     scale_y_continuous(paste0("log(HR) (± 95% CI)\nrelative to ", s$ref, win)) +
     coord_cartesian(ylim = c(ylab_y - 0.2 * (hi - lo + 0.1), hi + 0.05 * (hi - lo + 0.1))) +
-    labs(x = NULL) + theme_surv
+    labs(x = NULL) + theme_surv +
+    theme(aspect.ratio = max(0.8, min(2.5, 4 / length(lv))))   # narrow: a few points need little width
   if (nzchar(s$split)) p <- p + facet_wrap(~Panel)
   p
 }
