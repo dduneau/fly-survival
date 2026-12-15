@@ -22,6 +22,11 @@ FIG_WIDTHS <- c("Single column (85 mm)" = 85, "1.5 column (114 mm)" = 114,
 # In patchwork the top object IS the last panel, and the caption sits in the annotation theme.
 pub_figure <- function(p, pt, mm = 174) {
   MIN_LW <- 0.25                                 # mm, about 0.5 pt: thinner does not print
+  # margins and gaps are in points, so they must shrink with the text or the figure stays loose
+  SPACES <- c("plot.margin", "panel.spacing", "panel.spacing.x", "panel.spacing.y",
+              "legend.margin", "legend.spacing", "legend.spacing.x", "legend.spacing.y",
+              "legend.box.spacing", "legend.key.size", "legend.key.height", "legend.key.width",
+              "axis.ticks.length", "axis.ticks.length.x", "axis.ticks.length.y")
   sized <- function(th, k) {                     # the theme's text and lines, scaled together
     out <- list()
     for (nm in names(th)) {
@@ -30,6 +35,7 @@ pub_figure <- function(p, pt, mm = 174) {
         out[[nm]] <- element_text(size = el$size * k)
       else if (inherits(el, "element_line") && is.numeric(el$linewidth) && !inherits(el$linewidth, "rel"))
         out[[nm]] <- element_line(linewidth = max(el$linewidth * k, MIN_LW))
+      else if (inherits(el, "unit") && nm %in% SPACES) out[[nm]] <- el * k
     }
     if (length(out)) do.call(theme, out) else theme()
   }
@@ -68,10 +74,15 @@ pub_figure <- function(p, pt, mm = 174) {
   fix(p)
 }
 
-# width and height in mm for a figure whose shape on screen is w_in by h_in
-pub_size <- function(mm, w_in, h_in) list(width = mm, height = mm * h_in / w_in, units = "mm")
+# width and height in mm. The shape is kept as it is on screen: flattening a figure compresses the
+# y axis and makes a real difference between curves look smaller than it is. To take up less of the
+# page, narrow the figure rather than flatten it.
+PUB_RATIO <- 1
+pub_size <- function(mm, w_in, h_in, mm_h = NULL)
+  list(width = mm, units = "mm",
+       height = if (is.null(mm_h) || !is.finite(mm_h)) mm * PUB_RATIO * h_in / w_in else mm_h)
 
-APP_VERSION <- "1.3"
+APP_VERSION <- "1.5"
 `%||%` <- function(a, b) if (is.null(a)) b else a
 EXAMPLES <- c(real = "survival_CS_Prett.csv",            # Canton-S males and females, real data
               sim  = "simulated_survival_3lines.csv")    # 3 lines, 6 boxes per day, simulated
@@ -429,10 +440,13 @@ ui <- page_sidebar(
           if (has_svglite) dl_button("dl_svg", "SVG"),
           div(style = "width: 13rem", selectInput("fig_w", "Width of the saved figure", FIG_WIDTHS,
                                                   selected = 174, selectize = FALSE)),
+          div(style = "width: 8rem", numericInput("fig_h", "Height (mm)", round(174 * 4.5 / 9),
+                                                   min = 20, max = 300, step = 5)),
           div(style = "width: 7rem", numericInput("fig_pt", "Font (pt)", 7, min = 4, max = 16, step = 0.5))),
       p(class = "small text-muted mt-1",
         "The saved figure is that many millimetres wide with text at that many points, ready to place without resizing. ",
-        "Cell Press columns are 85, 114 and 174 mm and ask for 6 to 8 pt.")),
+        "Cell Press columns are 85, 114 and 174 mm and ask for 6 to 8 pt. To take up less of the page, narrow the figure ",
+        "rather than flatten it: flattening compresses the y axis and makes a real difference look smaller.")),
     nav_panel("Results",
       h6("Hazard ratios"), tableOutput("hr_table"),
       h6("Likelihood ratio test"), tableOutput("lrt_table"),
@@ -594,8 +608,11 @@ server <- function(input, output, session) {
   # the figure as it will be printed: the chosen width in mm, the font in points
   fig_mm <- reactive(as.numeric(input$fig_w %||% 174))
   fig_pt <- reactive({ v <- suppressWarnings(as.numeric(input$fig_pt)); if (is.na(v) || v <= 0) 7 else v })
+  fig_h <- reactive({ v <- suppressWarnings(as.numeric(input$fig_h)); if (is.na(v) || v <= 0) NULL else v })
+  observeEvent(input$fig_w, updateNumericInput(session, "fig_h",
+    value = round(as.numeric(input$fig_w) * PUB_RATIO * 4.5 / 9)), ignoreInit = TRUE)
   save_fig <- function(f, p, ...) {
-    d <- pub_size(fig_mm(), 9, 4.5)
+    d <- pub_size(fig_mm(), 9, 4.5, fig_h())
     ggsave(f, pub_figure(p, fig_pt(), fig_mm()), width = d$width, height = d$height, units = d$units, ...)
   }
   observeEvent(input$dl_pdf, send_file(session, "survival_plots.pdf", "application/pdf",

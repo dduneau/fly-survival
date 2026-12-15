@@ -1,6 +1,6 @@
 # Fly Survival
 
-**Version 1.3.** A web app that compares the survival of groups of infected flies with a Cox model, as described in the protocol (section "Survival"). It draws the survival curves and the hazard ratios, runs the likelihood ratio test and the check of proportional hazards, and gives a methods paragraph and the R code of the analysis.
+**Version 1.5.** A web app that compares the survival of groups of infected flies with a Cox model, as described in the protocol (section "Survival"). It draws the survival curves and the hazard ratios, runs the likelihood ratio test and the check of proportional hazards, and gives a methods paragraph and the R code of the analysis.
 
 The analysis is R itself, with the packages `survival` and `coxme`. The app is built with shinylive, so R runs in the browser: there is no server, and the data are never uploaded. The first visit downloads R and the packages, which takes a few seconds.
 
@@ -42,7 +42,7 @@ The app checks the data first. It stops when a time is not a number, an event is
 
 ### Saving a figure for a journal
 
-Under each figure, choose the width of the saved file and the size of its text. The file is written at that width in millimetres with the text at that many points, so it is placed in the manuscript without resizing: shrinking a figure afterwards shrinks its text with it. Cell Press columns are 85, 114 and 174 mm, and ask for 6 to 8 pt. The caption is rewrapped to the chosen width, and PNG is written at 600 dpi. Points, marks and line widths are scaled with the text, so the drawing does not look heavy beside it; lines are held at 0.5 pt or more so they still print. SVG keeps the text editable, so labels can be adjusted in Illustrator or Inkscape.
+Under each figure, choose the width and height of the saved file and the size of its text. The file is written at that width in millimetres with the text at that many points, so it is placed in the manuscript without resizing: shrinking a figure afterwards shrinks its text with it. Cell Press columns are 85, 114 and 174 mm, and ask for 6 to 8 pt. The caption is rewrapped to the chosen width, and PNG is written at 600 dpi. Points, marks and line widths are scaled with the text, so the drawing does not look heavy beside it; lines are held at 0.5 pt or more so they still print. Margins and the gaps between panels scale too, so the figure tightens as the text shrinks. The shape is the one on screen: to take up less of the page, narrow the figure rather than flatten it, since flattening compresses the y axis and makes a real difference between curves look smaller than it is. The height box is there if you need it anyway. SVG keeps the text editable, so labels can be adjusted in Illustrator or Inkscape.
 
 ## Repository layout and updating
 
