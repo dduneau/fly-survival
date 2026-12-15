@@ -82,7 +82,7 @@ pub_size <- function(mm, w_in, h_in, mm_h = NULL)
   list(width = mm, units = "mm",
        height = if (is.null(mm_h) || !is.finite(mm_h)) mm * PUB_RATIO * h_in / w_in else mm_h)
 
-APP_VERSION <- "1.5"
+APP_VERSION <- "1.7"
 `%||%` <- function(a, b) if (is.null(a)) b else a
 EXAMPLES <- c(real = "survival_CS_Prett.csv",            # Canton-S males and females, real data
               sim  = "simulated_survival_3lines.csv")    # 3 lines, 6 boxes per day, simulated
@@ -249,7 +249,7 @@ surv_points <- function(x) {
 
 theme_surv <- theme_classic(base_size = 12) +
   theme(axis.line = element_line(linewidth = 0.6), axis.ticks = element_line(linewidth = 0.6),
-        axis.text = element_text(colour = "black"), legend.position = "top", legend.title = element_blank(),
+        axis.text = element_text(colour = "black"), legend.position = "bottom", legend.title = element_blank(),
         strip.background = element_rect(fill = NA, colour = "black"), strip.text = element_text(face = "italic"))
 
 plot_survival <- function(res, s) {
@@ -293,12 +293,13 @@ plot_hr <- function(res, s) {
     geom_hline(yintercept = 0, colour = grey(0.5), linetype = 2) +
     geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.3, linewidth = 0.5, na.rm = TRUE) +
     geom_point(aes(colour = Group), size = 2.5, show.legend = FALSE) +
-    geom_text(aes(y = ylab_y, label = label), size = 3, vjust = 1, lineheight = 0.9) +
+    # the counts sit one step below the rest of the figure: 7 pt when the figure is set at 8
+    geom_text(aes(y = ylab_y, label = label), size = (7 / 8) * 12 / .pt, vjust = 1, lineheight = 0.9) +
     scale_colour_manual(values = cols) +
     scale_y_continuous(paste0("log(HR) (± 95% CI)\nrelative to ", s$ref, win)) +
     coord_cartesian(ylim = c(ylab_y - 0.2 * (hi - lo + 0.1), hi + 0.05 * (hi - lo + 0.1))) +
     labs(x = NULL) + theme_surv +
-    theme(aspect.ratio = max(0.8, min(2.5, 4 / length(lv))))   # narrow: a few points need little width
+    theme(aspect.ratio = max(0.7, min(2, 3 / length(lv))))   # narrow, but wide enough for the counts
   if (nzchar(s$split)) p <- p + facet_wrap(~Panel)
   p
 }
@@ -442,7 +443,7 @@ ui <- page_sidebar(
                                                   selected = 174, selectize = FALSE)),
           div(style = "width: 8rem", numericInput("fig_h", "Height (mm)", round(174 * 4.5 / 9),
                                                    min = 20, max = 300, step = 5)),
-          div(style = "width: 7rem", numericInput("fig_pt", "Font (pt)", 7, min = 4, max = 16, step = 0.5))),
+          div(style = "width: 7rem", numericInput("fig_pt", "Font (pt)", 8, min = 4, max = 16, step = 0.5))),
       p(class = "small text-muted mt-1",
         "The saved figure is that many millimetres wide with text at that many points, ready to place without resizing. ",
         "Cell Press columns are 85, 114 and 174 mm and ask for 6 to 8 pt. To take up less of the page, narrow the figure ",
@@ -571,7 +572,7 @@ server <- function(input, output, session) {
   both_plots <- reactive({
     res <- results(); s <- settings()
     p1 <- plot_survival(res, s); p2 <- plot_hr(res, s)
-    if (is.null(p2)) p1 else p1 + p2 + plot_layout(widths = c(2, 1))
+    if (is.null(p2)) p1 else p1 + p2 + plot_layout(widths = c(3, 2))   # close to the drawn widths, so little space is left over
   })
   output$plots <- renderPlot(both_plots(), res = 96)
 
@@ -607,7 +608,7 @@ server <- function(input, output, session) {
 
   # the figure as it will be printed: the chosen width in mm, the font in points
   fig_mm <- reactive(as.numeric(input$fig_w %||% 174))
-  fig_pt <- reactive({ v <- suppressWarnings(as.numeric(input$fig_pt)); if (is.na(v) || v <= 0) 7 else v })
+  fig_pt <- reactive({ v <- suppressWarnings(as.numeric(input$fig_pt)); if (is.na(v) || v <= 0) 8 else v })
   fig_h <- reactive({ v <- suppressWarnings(as.numeric(input$fig_h)); if (is.na(v) || v <= 0) NULL else v })
   observeEvent(input$fig_w, updateNumericInput(session, "fig_h",
     value = round(as.numeric(input$fig_w) * PUB_RATIO * 4.5 / 9)), ignoreInit = TRUE)
