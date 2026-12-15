@@ -12,7 +12,66 @@ library(patchwork)
 if (FALSE) { library(coxme); library(svglite); library(jsonlite) }   # declares them to shinylive, which bundles the packages it finds in library() calls
 has_coxme <- requireNamespace("coxme", quietly = TRUE)
 has_svglite <- requireNamespace("svglite", quietly = TRUE)
-APP_VERSION <- "1.1"
+
+# ---------------------------------------------- figures at the size of a journal page
+# Cell Press column widths; the font is set in points, so it is the size it will be printed at.
+FIG_WIDTHS <- c("Single column (85 mm)" = 85, "1.5 column (114 mm)" = 114,
+                "Double column (174 mm)" = 174, "Screen (229 mm)" = 229)
+# Rescale every piece of text so the figure is legible at the chosen width, and rewrap the caption
+# to that width. The plots set their own sizes, so the existing theme is scaled rather than added to.
+# In patchwork the top object IS the last panel, and the caption sits in the annotation theme.
+pub_figure <- function(p, pt, mm = 174) {
+  MIN_LW <- 0.25                                 # mm, about 0.5 pt: thinner does not print
+  sized <- function(th, k) {                     # the theme's text and lines, scaled together
+    out <- list()
+    for (nm in names(th)) {
+      el <- th[[nm]]
+      if (inherits(el, "element_text") && is.numeric(el$size) && !inherits(el$size, "rel"))
+        out[[nm]] <- element_text(size = el$size * k)
+      else if (inherits(el, "element_line") && is.numeric(el$linewidth) && !inherits(el$linewidth, "rel"))
+        out[[nm]] <- element_line(linewidth = max(el$linewidth * k, MIN_LW))
+    }
+    if (length(out)) do.call(theme, out) else theme()
+  }
+  k_of   <- function(th) pt / (if (is.numeric(th$text$size)) th$text$size else 11)
+  rewrap <- function(txt) {
+    if (is.null(txt) || !nzchar(txt)) return(txt)
+    n <- max(30, floor(mm / (0.1764 * pt)))        # characters that fit on one line at this size
+    paste(strwrap(gsub("\n", " ", txt), width = n), collapse = "\n")
+  }
+  fix <- function(g) {
+    if (inherits(g, "patchwork")) {
+      g$patches$plots <- lapply(g$patches$plots, fix)
+      ann <- g$patches$annotation
+      if (!is.null(ann$theme))
+        g$patches$annotation$theme <- ann$theme + sized(ann$theme, k_of(ann$theme)) +
+                                      theme(text = element_text(size = pt))
+      for (nm in c("title", "subtitle", "caption"))
+        if (!is.null(ann[[nm]])) g$patches$annotation[[nm]] <- rewrap(ann[[nm]])
+    }
+    k <- k_of(g$theme)
+    g$theme <- g$theme + sized(g$theme, k) + theme(text = element_text(size = pt))
+    if (!is.null(g$labels$caption)) g$labels$caption <- rewrap(g$labels$caption)
+    # Points, lines and marks scale with the text, or the drawing looks heavy beside it.
+    # Layers are ggproto objects, so they must be copied; changing one in place would
+    # shrink the figure on screen as well, and again at every download.
+    if (length(g$layers)) g$layers <- lapply(g$layers, function(L) {
+      ap <- L$aes_params; chg <- list()
+      if (is.numeric(ap$size))      chg$size      <- ap$size * k
+      if (is.numeric(ap$linewidth)) chg$linewidth <- max(ap$linewidth * k, MIN_LW)
+      if (is.numeric(ap$stroke))    chg$stroke    <- ap$stroke * k
+      if (!length(chg)) return(L)
+      L2 <- ggproto(NULL, L); L2$aes_params <- modifyList(ap, chg); L2
+    })
+    g
+  }
+  fix(p)
+}
+
+# width and height in mm for a figure whose shape on screen is w_in by h_in
+pub_size <- function(mm, w_in, h_in) list(width = mm, height = mm * h_in / w_in, units = "mm")
+
+APP_VERSION <- "1.3"
 `%||%` <- function(a, b) if (is.null(a)) b else a
 EXAMPLES <- c(real = "survival_CS_Prett.csv",            # Canton-S males and females, real data
               sim  = "simulated_survival_3lines.csv")    # 3 lines, 6 boxes per day, simulated
@@ -365,8 +424,15 @@ ui <- page_sidebar(
   navset_card_underline(
     nav_panel("Plots",
       plotOutput("plots", height = "430px"),
-      div(dl_button("dl_pdf", "PDF"), dl_button("dl_png", "PNG"),
-          if (has_svglite) dl_button("dl_svg", "SVG"))),
+      div(class = "d-flex align-items-end flex-wrap gap-2",
+          dl_button("dl_pdf", "PDF"), dl_button("dl_png", "PNG"),
+          if (has_svglite) dl_button("dl_svg", "SVG"),
+          div(style = "width: 13rem", selectInput("fig_w", "Width of the saved figure", FIG_WIDTHS,
+                                                  selected = 174, selectize = FALSE)),
+          div(style = "width: 7rem", numericInput("fig_pt", "Font (pt)", 7, min = 4, max = 16, step = 0.5))),
+      p(class = "small text-muted mt-1",
+        "The saved figure is that many millimetres wide with text at that many points, ready to place without resizing. ",
+        "Cell Press columns are 85, 114 and 174 mm and ask for 6 to 8 pt.")),
     nav_panel("Results",
       h6("Hazard ratios"), tableOutput("hr_table"),
       h6("Likelihood ratio test"), tableOutput("lrt_table"),
@@ -525,12 +591,19 @@ server <- function(input, output, session) {
   output$rcode <- renderText(code())
   output$preview <- renderTable(head(dat(), 20))
 
+  # the figure as it will be printed: the chosen width in mm, the font in points
+  fig_mm <- reactive(as.numeric(input$fig_w %||% 174))
+  fig_pt <- reactive({ v <- suppressWarnings(as.numeric(input$fig_pt)); if (is.na(v) || v <= 0) 7 else v })
+  save_fig <- function(f, p, ...) {
+    d <- pub_size(fig_mm(), 9, 4.5)
+    ggsave(f, pub_figure(p, fig_pt(), fig_mm()), width = d$width, height = d$height, units = d$units, ...)
+  }
   observeEvent(input$dl_pdf, send_file(session, "survival_plots.pdf", "application/pdf",
-    function(f) ggsave(f, both_plots(), width = 9, height = 4.5)))
+    function(f) save_fig(f, both_plots())))
   observeEvent(input$dl_png, send_file(session, "survival_plots.png", "image/png",
-    function(f) ggsave(f, both_plots(), width = 9, height = 4.5, dpi = 300)))
+    function(f) save_fig(f, both_plots(), dpi = 600)))
   observeEvent(input$dl_svg, send_file(session, "survival_plots.svg", "image/svg+xml",
-    function(f) ggsave(f, both_plots(), width = 9, height = 4.5, device = svglite::svglite)))
+    function(f) save_fig(f, both_plots(), device = svglite::svglite)))
   observeEvent(input$dl_results, send_file(session, "survival_results.csv", "text/csv",
     function(f) write.table(hr_tab(), f, sep = ";", row.names = FALSE)))
   observeEvent(input$dl_methods, send_file(session, "survival_methods.txt", "text/plain",
