@@ -82,7 +82,7 @@ pub_size <- function(mm, w_in, h_in, mm_h = NULL)
   list(width = mm, units = "mm",
        height = if (is.null(mm_h) || !is.finite(mm_h)) mm * PUB_RATIO * h_in / w_in else mm_h)
 
-APP_VERSION <- "1.8"
+APP_VERSION <- "1.9"
 `%||%` <- function(a, b) if (is.null(a)) b else a
 EXAMPLES <- c(real = "survival_CS_Prett.csv",            # Canton-S males and females, real data
               sim  = "simulated_survival_3lines.csv")    # 3 lines, 6 boxes per day, simulated
@@ -401,7 +401,8 @@ send_file <- function(session, name, mime, write_fun) {
 
 # ------------------------------------------------------------------ UI
 ui <- page_sidebar(
-  title = "Survival after infection",
+  title = span("Survival after infection ",
+               span(style = "font-size:0.65em; font-weight:400; opacity:0.7;", paste0("v", APP_VERSION))),
   tags$head(tags$script(HTML(DL_JS)), tags$style(HTML("select.shiny-input-select:not(.selectized) { appearance: auto; -webkit-appearance: menulist; }"))),
   sidebar = sidebar(width = 330,
     h6("1. Data"),
