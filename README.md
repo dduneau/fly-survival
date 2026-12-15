@@ -1,6 +1,6 @@
 # Fly Survival
 
-**Version 1.7.** A web app that compares the survival of groups of infected flies with a Cox model, as described in the protocol (section "Survival"). It draws the survival curves and the hazard ratios, runs the likelihood ratio test and the check of proportional hazards, and gives a methods paragraph and the R code of the analysis.
+**Version 1.8.** A web app that compares the survival of groups of infected flies with a Cox model, as described in the protocol (section "Survival"). It draws the survival curves and the hazard ratios, runs the likelihood ratio test and the check of proportional hazards, and gives a methods paragraph and the R code of the analysis.
 
 The analysis is R itself, with the packages `survival` and `coxme`. The app is built with shinylive, so R runs in the browser: there is no server, and the data are never uploaded. The first visit downloads R and the packages, which takes a few seconds.
 
@@ -35,7 +35,7 @@ The app checks the data first. It stops when a time is not a number, an event is
 
 ## What it gives
 
-- **Plots**: the proportion of survivors at each scoring, marked by a dot and joined by straight lines, and the log hazard ratio of each group with its 95% CI and the numbers of flies and boxes. The dots show when survival was checked, so a scoring at which no fly died is visible; the lines treat mortality as progressive within an interval rather than drawing a step, which would show the interval as a time without deaths. The reference group carries no interval, only its point on the dashed line at zero, because nothing is estimated for it. The saved figure is set at 8 pt by default, with the numbers of flies and boxes one step smaller at 7 pt. PDF, PNG or SVG (SVG keeps the text editable, in Inkscape, Illustrator or PowerPoint).
+- **Plots**: the proportion of survivors at each scoring, marked by a dot and joined by straight lines, and the log hazard ratio of each group with its 95% CI and the numbers of flies and boxes. The dots show when survival was checked, so a scoring at which no fly died is visible; the lines treat mortality as progressive within an interval rather than drawing a step, which would show the interval as a time without deaths. The reference group carries no interval, only its point on the dashed line at zero, because nothing is estimated for it. The saved figure is set at 8 pt by default, with the numbers of flies and boxes one step smaller at 7 pt. The legend sits inside the survival panel, in the empty corner under the curves, so it costs no height; if a dataset fills that corner, move it with legend.position in theme_surv. PDF, PNG or SVG (SVG keeps the text editable, in Inkscape, Illustrator or PowerPoint).
 - **Results**: hazard ratios with 95% CI (Wald, on the log scale), the likelihood ratio test against the model without the comparison, the box SD of the mixed model, flies and deaths per group, and `cox.zph` on the fixed-effects fit, with time scaled by survival (the default) and as recorded. A non-significant `cox.zph` is weak evidence when deaths fall on a few scorings; what matters is whether the curves cross.
 - **Methods text**: a paragraph with the model, the window, the filter and the results.
 - **R code**: the same analysis as a script, with the settings chosen, to rerun or extend it in R.

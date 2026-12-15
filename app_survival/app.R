@@ -82,7 +82,7 @@ pub_size <- function(mm, w_in, h_in, mm_h = NULL)
   list(width = mm, units = "mm",
        height = if (is.null(mm_h) || !is.finite(mm_h)) mm * PUB_RATIO * h_in / w_in else mm_h)
 
-APP_VERSION <- "1.7"
+APP_VERSION <- "1.8"
 `%||%` <- function(a, b) if (is.null(a)) b else a
 EXAMPLES <- c(real = "survival_CS_Prett.csv",            # Canton-S males and females, real data
               sim  = "simulated_survival_3lines.csv")    # 3 lines, 6 boxes per day, simulated
@@ -249,7 +249,10 @@ surv_points <- function(x) {
 
 theme_surv <- theme_classic(base_size = 12) +
   theme(axis.line = element_line(linewidth = 0.6), axis.ticks = element_line(linewidth = 0.6),
-        axis.text = element_text(colour = "black"), legend.position = "bottom", legend.title = element_blank(),
+        axis.text = element_text(colour = "black"), legend.title = element_blank(),
+        # inside the panel, in the empty corner under the curves, so it costs no height
+        legend.position = c(0.02, 0.04), legend.justification = c(0, 0),
+        legend.background = element_blank(), legend.key = element_blank(),
         strip.background = element_rect(fill = NA, colour = "black"), strip.text = element_text(face = "italic"))
 
 plot_survival <- function(res, s) {
