@@ -35,14 +35,18 @@ shinylive::export("app_survival", "docs")
 file.create("docs/.nojekyll")
 
 ## 5. check that the new code actually reached the site -----------------------------------------
-site    <- readLines("docs/app.json", warn = FALSE)
 version <- sub('.*"(.*)".*', "\\1", grep("^APP_VERSION", readLines("app_survival/app.R"), value = TRUE)[1])
-ok      <- any(grepl("reference", site)) && any(grepl("grey\\(0.5\\)", site))
+# app.json carries app.R as a JSON string, with its quotes escaped, so it is decoded before
+# being searched. Looking for the version, rather than for wording that has been in the app
+# for many releases, is what makes this catch an export that silently used an older app.R.
+bundle <- jsonlite::fromJSON("docs/app.json", simplifyVector = FALSE)
+inside <- paste(vapply(bundle, function(f) if (is.character(f$content)) f$content else "", ""),
+                collapse = "\n")
+ok     <- grepl(paste0('APP_VERSION <- "', version, '"'), inside, fixed = TRUE)
 cat("\n--------------------------------------------------\n")
 cat("app.R version      :", version, "\n")
 cat("docs/app.json holds:", if (ok) "the new code" else "THE OLD CODE - the export did not take", "\n")
-cat("bundled into the page:", paste(vapply(jsonlite::fromJSON("docs/app.json", simplifyVector = FALSE),
-                                           function(f) f$name, ""), collapse = ", "), "\n")
+cat("bundled into the page:", paste(vapply(bundle, function(f) f$name, ""), collapse = ", "), "\n")
 cat("--------------------------------------------------\n")
 if (!ok) stop("Do not push: the site was not rebuilt from the current app.R")
 

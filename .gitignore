@@ -1,0 +1,10 @@
+src/node_modules/
+src/tests/out/
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj
+.DS_Store
+load_per_fly_*.csv
+load_per_fly_settings_*.txt

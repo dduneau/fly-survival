@@ -82,7 +82,7 @@ pub_size <- function(mm, w_in, h_in, mm_h = NULL)
   list(width = mm, units = "mm",
        height = if (is.null(mm_h) || !is.finite(mm_h)) mm * PUB_RATIO * h_in / w_in else mm_h)
 
-APP_VERSION <- "1.9"
+APP_VERSION <- "0.9"
 `%||%` <- function(a, b) if (is.null(a)) b else a
 EXAMPLES <- c(real = "survival_CS_Prett.csv",            # Canton-S males and females, real data
               sim  = "simulated_survival_3lines.csv")    # 3 lines, 6 boxes per day, simulated
@@ -156,11 +156,16 @@ check_data <- function(d, time, event, group, ref, stratum, box) {
 }
 
 # ------------------------------------------------------------------ analysis
-prep <- function(d, time, event, group, ref, window) {
+prep <- function(d, time, event, group, ref, window, start = 0, within = "") {
   d$.time <- as.numeric(d[[time]])
   d$.event <- as.numeric(d[[event]])
   lv <- unique(as.character(d[[group]]))
   d$.group <- factor(as.character(d[[group]]), levels = c(ref, setdiff(sort(lv), ref)))
+  if (nzchar(within)) d$.within <- factor(as.character(d[[within]]))
+  # A start time keeps only the flies still at risk then. Everyone enters together and no
+  # death among them falls at or before it, so the partial likelihood is the same as the
+  # counting-process form Surv(start, time, event); checked, identical to machine precision.
+  if (is.finite(start) && start > 0) d <- d[is.finite(d$.time) & d$.time > start, , drop = FALSE]
   if (is.finite(window)) {
     d$.time_w <- pmin(d$.time, window)
     d$.event_w <- ifelse(d$.time <= window, d$.event, 0)
@@ -170,45 +175,71 @@ prep <- function(d, time, event, group, ref, window) {
   d
 }
 
-fit_models <- function(d, stratum, box, model) {
-  st <- if (nzchar(stratum)) sprintf(" + strata(`%s`)", stratum) else ""
-  if (model == "coxme") {
-    re <- sprintf(" + (1 | `%s`)", box)
-    f1 <- as.formula(paste0("Surv(.time_w, .event_w) ~ .group", st, re))
-    f0 <- as.formula(paste0("Surv(.time_w, .event_w) ~ 1", st, re))
-    m1 <- coxme::coxme(f1, data = d); m0 <- coxme::coxme(f0, data = d)
-    beta <- coxme::fixef(m1)
-    nfr <- nrow(m1$var) - length(beta)
-    se <- sqrt(diag(as.matrix(m1$var))[nfr + seq_along(beta)])
-    chisq <- 2 * unname(m1$loglik["Integrated"] - m0$loglik["Integrated"])
-    re_sd <- sqrt(unlist(coxme::VarCorr(m1)))
-  } else {
-    f1 <- as.formula(paste0("Surv(.time_w, .event_w) ~ .group", st))
-    f0 <- as.formula(paste0("Surv(.time_w, .event_w) ~ 1", st))
-    m1 <- coxph(f1, data = d); m0 <- coxph(f0, data = d)
-    beta <- coef(m1); se <- sqrt(diag(m1$var))
-    chisq <- 2 * (tail(m1$loglik, 1) - tail(m0$loglik, 1))   # null model has a single log-likelihood
-    re_sd <- NA
+# One model for the whole comparison. With a factor to compare within, the three fits are
+# W, W + C and W / C: the last is the same fit as W * C, written so that its W:C coefficients
+# are directly the log hazard ratios of C within each level of W (protocol, "Survival", step 6
+# Note). Comparing W + C with W tests the effect of C, and W / C with W + C tests whether that
+# effect differs between levels of W. Separate fits, one per level, cannot test the second and
+# differ in power between levels, so an effect significant in one level and not another would
+# say nothing about whether the two differ.
+fit_joint <- function(d, s) {
+  st <- if (nzchar(s$stratum)) sprintf(" + strata(`%s`)", s$stratum) else ""
+  re <- if (s$model == "coxme") sprintf(" + (1 | `%s`)", s$box) else ""
+  nested <- nzchar(s$within)
+  f <- function(rhs) as.formula(paste0("Surv(.time_w, .event_w) ~ ", rhs, st, re))
+  fitfun <- if (s$model == "coxme") function(ff) coxme::coxme(ff, data = d) else function(ff) coxph(ff, data = d)
+  cf <- if (s$model == "coxme") coxme::fixef else coef
+  vr <- function(m) if (s$model == "coxme") {
+      b <- coxme::fixef(m); diag(as.matrix(m$var))[nrow(m$var) - length(b) + seq_along(b)]
+    } else diag(m$var)
+  ll <- function(m) if (s$model == "coxme") unname(m$loglik["Integrated"]) else unname(tail(m$loglik, 1))
+  lr <- function(a, b) {
+    chisq <- 2 * (ll(b) - ll(a)); df <- length(cf(b)) - length(cf(a))
+    data.frame(Chisq = chisq, df = df, p = pchisq(chisq, df, lower.tail = FALSE))
   }
-  df <- length(beta)
-  # proportional hazards, on the fixed-effects fit as cox.zph does not take random effects
-  fz <- as.formula(paste0("Surv(.time_w, .event_w) ~ .group", st))
+
+  if (nested) {
+    m_w  <- fitfun(f(".within"))
+    m_ws <- fitfun(f(".within + .group"))
+    m1   <- fitfun(f(".within/.group"))
+    lrt  <- lr(m_w, m_ws)          # the effect of the compared factor
+    lrt_i <- lr(m_ws, m1)          # whether that effect differs between levels
+  } else {
+    m0 <- fitfun(f("1"))
+    m1 <- fitfun(f(".group"))
+    lrt <- lr(m0, m1); lrt_i <- NULL
+  }
+  beta <- cf(m1); se <- sqrt(vr(m1)); names(se) <- names(beta)   # vr() drops the names
+  re_sd <- if (s$model == "coxme") sqrt(unlist(coxme::VarCorr(m1))) else NA
+
+  # proportional hazards, on the fixed-effects fit, as cox.zph does not take random effects
+  fz <- as.formula(paste0("Surv(.time_w, .event_w) ~ ", if (nested) ".within/.group" else ".group", st))
   zph <- tryCatch({
-    z <- cox.zph(coxph(fz, data = d))
+    mz <- coxph(fz, data = d)
+    z1 <- cox.zph(mz); z2 <- cox.zph(mz, transform = "identity")
     data.frame(Test = c("Survival-scaled time (default)", "Time as recorded"),
-               Chisq = c(z$table["GLOBAL", "chisq"], cox.zph(coxph(fz, data = d), transform = "identity")$table["GLOBAL", "chisq"]),
-               df = as.integer(z$table["GLOBAL", "df"]),
-               p = c(z$table["GLOBAL", "p"], cox.zph(coxph(fz, data = d), transform = "identity")$table["GLOBAL", "p"]))
+               Chisq = c(z1$table["GLOBAL", "chisq"], z2$table["GLOBAL", "chisq"]),
+               df = as.integer(z1$table["GLOBAL", "df"]),
+               p = c(z1$table["GLOBAL", "p"], z2$table["GLOBAL", "p"]))
   }, error = function(e) NULL)
-  lvls <- levels(d$.group)
-  hr <- data.frame(Group = lvls[-1], beta = unname(beta), se = unname(se))
+
+  list(beta = beta, se = se, lrt = lrt, lrt_i = lrt_i, zph = zph, re_sd = re_sd,
+       nested = nested, formula = paste0(if (nested) ".within/.group" else ".group", st, re),
+       glevels = levels(d$.group), wlevels = if (nested) levels(d$.within) else NULL)
+}
+
+# The rows of the hazard-ratio table for one panel, taken from the joint fit.
+hr_rows <- function(j, level = NULL) {
+  g <- j$glevels
+  nm <- if (j$nested) paste0(".within", level, ":.group", g[-1]) else paste0(".group", g[-1])
+  b <- unname(j$beta[nm]); e <- unname(j$se[nm])
+  hr <- data.frame(Group = g[-1], beta = b, se = e)
   hr$lower <- hr$beta - qnorm(0.975) * hr$se
   hr$upper <- hr$beta + qnorm(0.975) * hr$se
   hr$HR <- exp(hr$beta); hr$HR_lower <- exp(hr$lower); hr$HR_upper <- exp(hr$upper)
   hr$p_wald <- 2 * pnorm(-abs(hr$beta / hr$se))
-  hr <- rbind(data.frame(Group = lvls[1], beta = 0, se = 0, lower = 0, upper = 0, HR = 1, HR_lower = 1, HR_upper = 1, p_wald = NA), hr)
-  list(hr = hr, lrt = data.frame(Chisq = chisq, df = df, p = pchisq(chisq, df, lower.tail = FALSE)),
-       zph = zph, re_sd = re_sd)
+  rbind(data.frame(Group = g[1], beta = 0, se = 0, lower = 0, upper = 0,
+                   HR = 1, HR_lower = 1, HR_upper = 1, p_wald = NA), hr)
 }
 
 counts <- function(d, stratum, box) {
@@ -222,15 +253,20 @@ counts <- function(d, stratum, box) {
 }
 
 analyse <- function(d, s) {
-  d <- prep(d, s$time, s$event, s$group, s$ref, s$window)
-  parts <- if (nzchar(s$split)) split(d, d[[s$split]], drop = TRUE) else list(All = d)
+  d <- prep(d, s$time, s$event, s$group, s$ref, s$window, s$start, s$within)
+  joint <- tryCatch(fit_joint(d, s), error = function(e) e)
+  # The data are still split by level for the curves and the counts, which are descriptive.
+  # Only the estimates and the tests come from the joint fit above.
+  parts <- if (nzchar(s$within)) split(d, d$.within, drop = TRUE) else list(All = d)
   res <- lapply(names(parts), function(nm) {
     x <- parts[[nm]]
     x$.group <- droplevels(x$.group)
-    fit <- tryCatch(fit_models(x, s$stratum, s$box, s$model), error = function(e) e)
+    fit <- if (inherits(joint, "error")) joint else
+      c(joint, list(hr = hr_rows(joint, if (nzchar(s$within)) nm else NULL)))
     list(name = nm, data = x, counts = counts(x, s$stratum, s$box), fit = fit)
   })
   names(res) <- names(parts)
+  attr(res, "joint") <- joint
   res
 }
 
@@ -261,14 +297,15 @@ plot_survival <- function(res, s) {
   pts$Group <- factor(pts$Group, levels = lv)
   cols <- group_colours(lv)
   p <- ggplot(pts, aes(Time, Survival, colour = Group))
+  t0 <- if (is.finite(s$start)) s$start else 0
   if (is.finite(s$window) && s$window < max(pts$Time))
-    p <- p + annotate("rect", xmin = 0, xmax = s$window, ymin = 0, ymax = 1, fill = grey(0.92))
+    p <- p + annotate("rect", xmin = t0, xmax = s$window, ymin = 0, ymax = 1, fill = grey(0.92))
   p <- p + geom_line(linewidth = 0.8) + geom_point(size = 1.9) +
     scale_colour_manual(values = cols) +
     scale_y_continuous("Proportion of survivors", limits = c(0, 1), breaks = seq(0, 1, 0.2)) +
     scale_x_continuous(breaks = function(l) unique(round(pretty(l)))) +
     labs(x = s$xlab) + theme_surv + theme(aspect.ratio = 1)
-  if (nzchar(s$split)) p <- p + facet_wrap(~Panel)
+  if (nzchar(s$within)) p <- p + facet_wrap(~Panel)
   p
 }
 
@@ -303,7 +340,7 @@ plot_hr <- function(res, s) {
     coord_cartesian(ylim = c(ylab_y - 0.2 * (hi - lo + 0.1), hi + 0.05 * (hi - lo + 0.1))) +
     labs(x = NULL) + theme_surv +
     theme(aspect.ratio = max(0.7, min(2, 3 / length(lv))))   # narrow, but wide enough for the counts
-  if (nzchar(s$split)) p <- p + facet_wrap(~Panel)
+  if (nzchar(s$within)) p <- p + facet_wrap(~Panel)
   p
 }
 
@@ -311,27 +348,68 @@ plot_hr <- function(res, s) {
 fmt_p <- function(p) ifelse(is.na(p), "", ifelse(p < 0.001, formatC(p, format = "e", digits = 1), formatC(p, format = "f", digits = 3)))
 
 methods_text <- function(res, s, n_rows) {
+  j <- attr(res, "joint")
+  if (inherits(j, "error")) return(paste("The model could not be fitted:", conditionMessage(j)))
+  pkgs <- paste0("R (package survival", if (s$model == "coxme") " and coxme" else "", ")")
   model_txt <- if (s$model == "coxme")
-    sprintf("a mixed-effects Cox model (coxme) with %s as fixed effect%s and %s as random effect",
-            s$group, if (nzchar(s$stratum)) sprintf(", %s as stratum", s$stratum) else "", s$box)
-  else sprintf("a Cox proportional hazards model (coxph) with %s as fixed effect%s",
-               s$group, if (nzchar(s$stratum)) sprintf(" and %s as stratum", s$stratum) else "")
-  win <- if (is.finite(s$window)) sprintf("Deaths up to %s %s after injection were analysed; flies still alive then were censored at %s %s.", s$window, s$unit, s$window, s$unit)
-         else "The whole observation period was analysed."
-  res_txt <- sapply(res, function(r) {
-    if (inherits(r$fit, "error")) return(sprintf("%s: the model could not be fitted (%s).", r$name, conditionMessage(r$fit)))
-    h <- r$fit$hr[-1, ]; l <- r$fit$lrt
-    hr_txt <- paste(sprintf("%s: HR = %.2f (95%% CI %.2f to %.2f)", h$Group, h$HR, h$HR_lower, h$HR_upper), collapse = "; ")
-    paste0(if (nzchar(s$split)) paste0(r$name, ". ") else "", hr_txt,
-           sprintf(", relative to %s; likelihood ratio test, chi2 = %.1f, df = %d, p = %s.", s$ref, l$Chisq, l$df, fmt_p(l$p)))
-  })
+    sprintf("a mixed-effects Cox model (coxme) with %s as random effect%s", s$box,
+            if (nzchar(s$stratum)) sprintf(" and %s as stratum", s$stratum) else "")
+  else sprintf("a Cox proportional hazards model (coxph)%s",
+               if (nzchar(s$stratum)) sprintf(" with %s as stratum", s$stratum) else "")
+
+  # what was fitted, in words, because the reader cannot see the formula
+  if (j$nested) {
+    fit_txt <- sprintf(paste0("Hazard ratios are those of %s within each level of %s, read from a single model ",
+      "containing %s and the %s-by-%s terms, which is the same fit as their interaction written so that ",
+      "those terms are the log hazard ratios of %s inside each level of %s. The effect of %s was tested by ",
+      "comparing that model's additive version with the model holding %s alone, and whether the effect of %s ",
+      "differs between levels of %s by comparing the full model with the additive one. The two tests therefore ",
+      "come from the same fits as the estimates. "),
+      s$group, s$within, s$within, s$within, s$group, s$group, s$within, s$group, s$within, s$group, s$within)
+  } else {
+    fit_txt <- sprintf("The effect of %s was tested by a likelihood ratio test against the model without it. ", s$group)
+  }
+
+  u <- s$unit; t0 <- if (is.finite(s$start)) s$start else 0
+  win <- if (t0 > 0 && is.finite(s$window))
+      sprintf(paste0("Deaths between %s and %s %s after injection were analysed, among the flies still alive at %s %s; ",
+        "flies still alive at %s %s were censored there. "), t0, s$window, u, t0, u, s$window, u)
+    else if (t0 > 0)
+      sprintf("Deaths after %s %s were analysed, among the flies still alive at that time. ", t0, u)
+    else if (is.finite(s$window))
+      sprintf("Deaths up to %s %s after injection were analysed; flies still alive then were censored at %s %s. ",
+              s$window, u, s$window, u)
+    else "The whole observation period was analysed. "
+  sel <- if (t0 > 0) sprintf(paste0("Flies that died before %s %s are therefore not in this analysis, so the comparison ",
+    "is between the flies alive at that time; where mortality before it differed between groups, those are differently ",
+    "selected sets of flies and the hazard ratio describes the survivors rather than the groups as injected. "), t0, u) else ""
+
   filt <- if (nzchar(s$filter_col) && length(s$filter_vals))
-    sprintf(" The analysis was restricted to flies with %s = %s.", s$filter_col, paste(s$filter_vals, collapse = ", ")) else ""
-  paste0("Survival was compared with ", model_txt, ", fitted in R (package survival",
-         if (s$model == "coxme") " and coxme" else "", "). ", win,
-         filt, " The effect was tested by a likelihood ratio test against the model without it, and hazard ratios are given with Wald 95% confidence intervals computed on the log scale. ",
-         "Analysis made with the Survival app version ", APP_VERSION, " on ", n_rows, " flies.\n\n",
-         paste(res_txt, collapse = "\n"))
+    sprintf("The analysis was restricted to flies with %s = %s. ", s$filter_col, paste(s$filter_vals, collapse = ", ")) else ""
+
+  zph_txt <- if (!is.null(j$zph))
+    sprintf(paste0("Proportional hazards were checked with cox.zph on the fixed-effects fit (global test, ",
+      "survival-scaled time: chi2 = %.1f, df = %d, p = %s). "), j$zph$Chisq[1], j$zph$df[1], fmt_p(j$zph$p[1])) else ""
+  re_txt <- if (s$model == "coxme" && is.finite(j$re_sd[1]))
+    sprintf("The SD of the box random effect was %.2f on the log hazard scale. ", j$re_sd[1]) else ""
+
+  res_txt <- vapply(res, function(r) {
+    if (inherits(r$fit, "error")) return(sprintf("%s: the model could not be fitted (%s).", r$name, conditionMessage(r$fit)))
+    h <- r$fit$hr[-1, , drop = FALSE]
+    hr_txt <- paste(sprintf("%s: HR = %.2f (95%% CI %.2f to %.2f)", h$Group, h$HR, h$HR_lower, h$HR_upper), collapse = "; ")
+    paste0(if (j$nested) paste0(r$name, ". ") else "", hr_txt, sprintf(", relative to %s.", s$ref))
+  }, "")
+
+  tests <- if (j$nested)
+      sprintf(paste0("Effect of %s: likelihood ratio test, chi2 = %.1f, df = %d, p = %s. Difference between levels of %s: ",
+        "chi2 = %.1f, df = %d, p = %s."), s$group, j$lrt$Chisq, j$lrt$df, fmt_p(j$lrt$p),
+        s$within, j$lrt_i$Chisq, j$lrt_i$df, fmt_p(j$lrt_i$p))
+    else sprintf("Likelihood ratio test, chi2 = %.1f, df = %d, p = %s.", j$lrt$Chisq, j$lrt$df, fmt_p(j$lrt$p))
+
+  paste0("Survival was compared with ", model_txt, ", fitted in ", pkgs, ". ", fit_txt, win, sel, filt,
+         "Hazard ratios are given with Wald 95% confidence intervals computed on the log scale. ", zph_txt, re_txt,
+         "Analyses were done with Fly Survival, version ", APP_VERSION, ", on ", n_rows, " flies.\n\n",
+         paste(res_txt, collapse = "\n"), "\n", tests)
 }
 
 r_code <- function(s, file_name, sep = ";") {
@@ -340,43 +418,57 @@ r_code <- function(s, file_name, sep = ";") {
   re <- if (s$model == "coxme") sprintf(" + (1 | %s)", q(s$box)) else ""
   fun <- if (s$model == "coxme") "coxme" else "coxph"
   win <- if (is.finite(s$window)) s$window else "Inf"
-  sub <- if (nzchar(s$split)) sprintf("\n# Analysis made separately for each level of %s; repeat for each:\n# d <- subset(d, %s == \"...\")\n", s$split, q(s$split)) else ""
+  t0 <- if (is.finite(s$start)) s$start else 0
+  nested <- nzchar(s$within)
+  lrt <- if (s$model == "coxme")
+'lr <- function(a, b) {
+  chisq <- 2 * (b$loglik["Integrated"] - a$loglik["Integrated"])
+  df <- length(fixef(b)) - length(fixef(a))
+  c(chisq = unname(chisq), df = df, p = pchisq(chisq, df, lower.tail = FALSE))
+}' else 'lr <- function(a, b) anova(a, b)'
+  fits <- if (nested) paste0(
+'m_w  <- ', fun, '(Surv(time, event) ~ within', st, re, ', data = d)
+m_ws <- ', fun, '(Surv(time, event) ~ within + group', st, re, ', data = d)
+m1   <- ', fun, '(Surv(time, event) ~ within/group', st, re, ', data = d)
+
+# within/group is the same fit as within*group, written so that the within:group
+# coefficients are the log hazard ratios of group inside each level of within.
+lr(m_w, m_ws)    # the effect of group
+lr(m_ws, m1)     # whether that effect differs between levels of within')
+    else paste0(
+'m0 <- ', fun, '(Surv(time, event) ~ 1', st, re, ', data = d)
+m1 <- ', fun, '(Surv(time, event) ~ group', st, re, ', data = d)
+
+lr(m0, m1)       # the effect of group')
+  coefs <- if (s$model == "coxme")
+'beta <- fixef(m1)
+se <- sqrt(diag(as.matrix(m1$var))[nrow(m1$var) - length(beta) + seq_along(beta)])'
+    else 'beta <- coef(m1)\nse <- sqrt(diag(m1$var))'
   paste0(
 'library(survival)', if (s$model == "coxme") '\nlibrary(coxme)' else '', '
 
 d <- read.table("', file_name, '", header = TRUE, sep = "', if (sep == "\t") "\\t" else sep, '")
 ', if (nzchar(s$filter_col) && length(s$filter_vals))
-  paste0('d <- subset(d, ', q(s$filter_col), ' %in% c(', paste0('"', s$filter_vals, '"', collapse = ", "), '))\n') else '', 'd$group <- relevel(factor(d$', q(s$group), '), ref = "', s$ref, '")', sub, '
-
-# Window: deaths after ', win, ' are censored at ', win, '
+  paste0('d <- subset(d, ', q(s$filter_col), ' %in% c(', paste0('"', s$filter_vals, '"', collapse = ", "), '))\n') else '',
+'d$group <- relevel(factor(d$', q(s$group), '), ref = "', s$ref, '")
+', if (nested) paste0('d$within <- factor(d$', q(s$within), ')\n') else '', '
+# Window: flies at risk from ', t0, ', deaths after ', win, ' censored at ', win, '
+start <- ', t0, '
 window <- ', win, '
+d <- d[d$', q(s$time), ' > start, ]
 d$time  <- pmin(d$', q(s$time), ', window)
 d$event <- ifelse(d$', q(s$time), ' <= window, d$', q(s$event), ', 0)
 
-m1 <- ', fun, '(Surv(time, event) ~ group', st, re, ', data = d)
-m0 <- ', fun, '(Surv(time, event) ~ 1', st, re, ', data = d)
-',
-if (s$model == "coxme") '
-# Likelihood ratio test on the integrated log-likelihood
-chisq <- 2 * unname(m1$loglik["Integrated"] - m0$loglik["Integrated"])
-df <- length(fixef(m1))
-c(chisq = chisq, df = df, p = pchisq(chisq, df, lower.tail = FALSE))
+', lrt, '
+
+', fits, '
 
 # Hazard ratios with 95% CI (log scale, then exponentiated)
-beta <- fixef(m1)
-se <- sqrt(diag(as.matrix(m1$var))[nrow(m1$var) - length(beta) + seq_along(beta)])
-' else '
-# Likelihood ratio test
-anova(m0, m1)
-
-# Hazard ratios with 95% CI (log scale, then exponentiated)
-beta <- coef(m1)
-se <- sqrt(diag(m1$var))
-', '
+', coefs, '
 data.frame(HR = exp(beta), lower = exp(beta - 1.96 * se), upper = exp(beta + 1.96 * se))
 
 # Proportional hazards, on the fixed-effects fit
-cox.zph(coxph(Surv(time, event) ~ group', st, ', data = d))
+cox.zph(coxph(Surv(time, event) ~ ', if (nested) 'within/group' else 'group', st, ', data = d))
 ')
 }
 
@@ -423,7 +515,7 @@ ui <- page_sidebar(
     div(class = "small text-muted", style = "margin-top:-0.6rem; margin-bottom:0.8rem",
         "Take the group that survives best, so that hazard ratios are above one and read in one direction (see the protocol).",
         textOutput("mortality", inline = TRUE)),
-    selectInput("split", "Analyse separately for each (optional)", NULL, selectize = FALSE),
+    selectInput("within", "Compare within each level of (optional)", NULL, selectize = FALSE),
     selectInput("stratum", "Day of injection (stratum, optional)", NULL, selectize = FALSE),
     selectInput("box", "Box (random effect)", NULL, selectize = FALSE),
     hr(),
@@ -432,6 +524,7 @@ ui <- page_sidebar(
                  c("Cox model with stratum (coxph)" = "coxph",
                    "Mixed Cox model, box as random effect (coxme)" = "coxme")),
     uiOutput("coxme_note"),
+    numericInput("start", "Analyse deaths from (empty = from injection)", value = NA, min = 0),
     numericInput("window", "Analyse deaths up to (empty = whole period)", value = NA, min = 0),
     textInput("unit", "Time unit", "days"),
     textInput("xlab", "x-axis label", "Days post-injection")
@@ -496,7 +589,7 @@ server <- function(input, output, session) {
     updateSelectInput(session, "time", choices = cols, selected = guess(cols, c("Time_to_day", "Time_to_death", "Time", "time", "Time_post_injection")))
     updateSelectInput(session, "event", choices = cols, selected = guess(cols, c("Censor", "Status", "status", "Event", "event")))
     updateSelectInput(session, "group", choices = cols, selected = guess(cols, c("Sex", "Genotype", "Treatment")))
-    updateSelectInput(session, "split", choices = c(none, cols), selected = "")
+    updateSelectInput(session, "within", choices = c(none, cols), selected = "")
     updateSelectInput(session, "filter_col", choices = c(none, cols), selected = "")
     updateSelectInput(session, "stratum", choices = c(none, cols), selected = guess(cols, c("Day_of_injection", "Day", "Experiment")))
     updateSelectInput(session, "box", choices = c(none, cols), selected = guess(cols, c("Box_ID", "Box", "box")))
@@ -534,8 +627,9 @@ server <- function(input, output, session) {
 
   settings <- reactive({
     w <- if (is.null(input$window) || is.na(input$window)) Inf else input$window
+    t0 <- if (is.null(input$start) || is.na(input$start)) 0 else input$start
     list(time = input$time, event = input$event, group = input$group, ref = input$ref,
-         split = input$split, stratum = input$stratum, box = input$box,
+         within = input$within, start = t0, stratum = input$stratum, box = input$box,
          model = if (input$model == "coxme" && has_coxme) "coxme" else "coxph",
          window = w, unit = input$unit, xlab = input$xlab,
          filter_col = input$filter_col %||% "", filter_vals = input$filter_vals %||% character(0))
@@ -546,8 +640,24 @@ server <- function(input, output, session) {
     if (!nrow(dat())) return(list(problems = "The filter keeps no row: choose the values to keep.", warnings = character(0)))
     ch <- check_data(dat(), s$time, s$event, s$group, s$ref, s$stratum, s$box)
     if (s$model == "coxme" && !nzchar(s$box)) ch$problems <- c(ch$problems, "The mixed model needs a box column.")
-    if (nzchar(s$split) && s$split == s$group)
-      ch$problems <- c(ch$problems, sprintf("%s is chosen both to compare and to analyse separately: each analysis would then hold a single group. Set \"Analyse separately for each\" to (none), or to another column.", s$group))
+    if (nzchar(s$within) && s$within == s$group)
+      ch$problems <- c(ch$problems, sprintf("%s is chosen both to compare and to compare within: each level would then hold a single group. Set \"Compare within each level of\" to (none), or to another column.", s$group))
+    if (is.finite(s$window) && s$start >= s$window)
+      ch$problems <- c(ch$problems, "The start time is at or after the end of the window, so no fly is left to analyse.")
+    d2 <- dat()
+    if (s$start > 0 && nzchar(s$time)) {
+      alive <- sum(suppressWarnings(as.numeric(d2[[s$time]])) > s$start, na.rm = TRUE)
+      if (!alive) ch$problems <- c(ch$problems, sprintf("No fly is still alive at %s: choose an earlier start time.", s$start))
+      else ch$warnings <- c(ch$warnings, sprintf("Starting at %s keeps the %d flies of %d still at risk then. The comparison is between survivors, so if mortality before that time differed between groups they are differently selected.", s$start, alive, nrow(d2)))
+    }
+    if (nzchar(s$within) && nzchar(s$group)) {
+      tb <- table(as.character(d2[[s$within]]), as.character(d2[[s$group]]))
+      if (any(tb == 0)) {
+        e <- which(tb == 0, arr.ind = TRUE)
+        ch$problems <- c(ch$problems, sprintf("These combinations hold no fly, so the model cannot be fitted: %s. Filter them out, or compare within another column.",
+          paste(sprintf("%s with %s", rownames(tb)[e[, 1]], colnames(tb)[e[, 2]]), collapse = "; ")))
+      }
+    }
     if (nzchar(s$ref) && nzchar(s$group) && !s$ref %in% as.character(dat()[[s$group]])) ch$problems <- c(ch$problems, "Choose a reference group.")
     ch$no_ref <- !nzchar(s$ref %||% "")
     ch
@@ -590,7 +700,7 @@ server <- function(input, output, session) {
                  `p (Wald)` = fmt_p(h$p_wald), check.names = FALSE)
     }))
   })
-  output$hr_table <- renderTable({ h <- hr_tab(); if (!nzchar(settings()$split)) h$Panel <- NULL; h })
+  output$hr_table <- renderTable({ h <- hr_tab(); if (!nzchar(settings()$within)) h$Panel <- NULL; h })
   output$lrt_table <- renderTable({
     do.call(rbind, lapply(results(), function(r) if (!inherits(r$fit, "error"))
       data.frame(Panel = r$name, Chisq = round(r$fit$lrt$Chisq, 2), df = r$fit$lrt$df, p = fmt_p(r$fit$lrt$p),
