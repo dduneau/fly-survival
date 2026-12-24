@@ -271,8 +271,11 @@ analyse <- function(d, s) {
 }
 
 # ------------------------------------------------------------------ plots
-surv_points <- function(x) {
-  times <- sort(unique(c(0, x$.time)))
+surv_points <- function(x, t0 = 0) {
+  # With a start time, the flies that died before it are already gone, so survival among
+  # those left is 1 all the way to t0. Drawing that stretch would say that nothing died
+  # before t0, so the curve begins at t0, where every group restarts at 100%.
+  times <- sort(unique(c(t0, x$.time[x$.time >= t0])))
   out <- lapply(levels(x$.group), function(g) {
     xx <- x[x$.group == g, ]
     if (!nrow(xx)) return(NULL)
@@ -292,17 +295,19 @@ theme_surv <- theme_classic(base_size = 12) +
         strip.background = element_rect(fill = NA, colour = "black"), strip.text = element_text(face = "italic"))
 
 plot_survival <- function(res, s) {
-  pts <- do.call(rbind, lapply(res, function(r) { p <- surv_points(r$data); p$Panel <- r$name; p }))
+  t0 <- if (is.finite(s$start)) s$start else 0
+  pts <- do.call(rbind, lapply(res, function(r) { p <- surv_points(r$data, t0); p$Panel <- r$name; p }))
   lv <- unique(unlist(lapply(res, function(r) levels(r$data$.group))))
   pts$Group <- factor(pts$Group, levels = lv)
   cols <- group_colours(lv)
   p <- ggplot(pts, aes(Time, Survival, colour = Group))
-  t0 <- if (is.finite(s$start)) s$start else 0
   if (is.finite(s$window) && s$window < max(pts$Time))
     p <- p + annotate("rect", xmin = t0, xmax = s$window, ymin = 0, ymax = 1, fill = grey(0.92))
   p <- p + geom_line(linewidth = 0.8) + geom_point(size = 1.9) +
     scale_colour_manual(values = cols) +
-    scale_y_continuous("Proportion of survivors", limits = c(0, 1), breaks = seq(0, 1, 0.2)) +
+    scale_y_continuous(if (t0 > 0) sprintf("Proportion of survivors\namong those alive at %s %s", t0, s$unit)
+                       else "Proportion of survivors",
+                       limits = c(0, 1), breaks = seq(0, 1, 0.2)) +
     scale_x_continuous(breaks = function(l) unique(round(pretty(l)))) +
     labs(x = s$xlab) + theme_surv + theme(aspect.ratio = 1)
   if (nzchar(s$within)) p <- p + facet_wrap(~Panel)
@@ -314,8 +319,11 @@ plot_hr <- function(res, s) {
     if (inherits(r$fit, "error")) return(NULL)
     h <- r$fit$hr; h$Panel <- r$name
     cn <- r$counts
-    h$label <- paste0("(", cn$Flies[match(h$Group, cn$Group)],
-                      if (!is.null(cn$Boxes)) paste0(" flies,\n", cn$Boxes[match(h$Group, cn$Group)], " boxes") else " flies", ")")
+    # one number per group, explained once under the axis, so the panel need not be
+    # widened just to hold the words "flies" and "boxes" against every group
+    h$label <- if (!is.null(cn$Boxes))
+      paste0(cn$Flies[match(h$Group, cn$Group)], " / ", cn$Boxes[match(h$Group, cn$Group)])
+      else as.character(cn$Flies[match(h$Group, cn$Group)])
     h
   }))
   if (is.null(rows) || !nrow(rows)) return(NULL)
@@ -328,7 +336,10 @@ plot_hr <- function(res, s) {
   cols <- group_colours(lv)
   lo <- min(rows$lower, 0, na.rm = TRUE); hi <- max(rows$upper, 0, na.rm = TRUE)
   ylab_y <- lo - 0.15 * (hi - lo + 0.1)
-  win <- if (is.finite(s$window)) paste0(", up to ", s$window, " ", s$unit) else ""
+  t0 <- if (is.finite(s$start)) s$start else 0
+  win <- if (t0 > 0 && is.finite(s$window)) paste0(", ", t0, " to ", s$window, " ", s$unit)
+         else if (t0 > 0) paste0(", from ", t0, " ", s$unit)
+         else if (is.finite(s$window)) paste0(", up to ", s$window, " ", s$unit) else ""
   p <- ggplot(rows, aes(Group, beta)) +
     geom_hline(yintercept = 0, colour = grey(0.5), linetype = 2) +
     geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.3, linewidth = 0.5, na.rm = TRUE) +
@@ -338,7 +349,7 @@ plot_hr <- function(res, s) {
     scale_colour_manual(values = cols) +
     scale_y_continuous(paste0("log(HR) (± 95% CI)\nrelative to ", s$ref, win)) +
     coord_cartesian(ylim = c(ylab_y - 0.2 * (hi - lo + 0.1), hi + 0.05 * (hi - lo + 0.1))) +
-    labs(x = NULL) + theme_surv +
+    labs(x = if (any(grepl("/", rows$label))) "flies / boxes" else "flies") + theme_surv +
     theme(aspect.ratio = max(0.7, min(2, 3 / length(lv))))   # narrow, but wide enough for the counts
   if (nzchar(s$within)) p <- p + facet_wrap(~Panel)
   p
